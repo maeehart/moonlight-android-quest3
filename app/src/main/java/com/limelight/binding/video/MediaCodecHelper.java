@@ -763,7 +763,23 @@ public class MediaCodecHelper {
             return false;
         }
 
-        // TODO: Test some AV1 decoders
+        // Conservative optimization: Whitelist AV1 decoders for Quest 3 / Snapdragon XR2 Gen 2
+        String decoderName = decoderInfo.getName().toLowerCase(Locale.ROOT);
+        
+        // Qualcomm AV1 decoders (Snapdragon XR2 Gen 2 in Quest 3)
+        if (decoderName.contains("qcom") && decoderName.contains("av1")) {
+            LimeLog.info("Enabling AV1 for Qualcomm decoder: " + decoderInfo.getName());
+            return true;
+        }
+        
+        // c2.qti.av01.decoder is the typical name for Qualcomm AV1 on newer devices
+        if (decoderName.contains("c2.qti.av01")) {
+            LimeLog.info("Enabling AV1 for QTI decoder: " + decoderInfo.getName());
+            return true;
+        }
+
+        // TODO: Test more AV1 decoders - conservative approach for now
+        LimeLog.info("AV1 decoder not whitelisted: " + decoderInfo.getName());
         return false;
     }
 

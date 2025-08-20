@@ -124,6 +124,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private long queueInputStart, queueInputEnd;
     private long dequeueOutputStart, dequeueOutputEnd;
     private long releaseOutputStart, releaseOutputEnd;
+
+    // Conservative optimization: Performance monitoring for adaptive timeouts
+    private static final int RECENT_TIMING_SAMPLES = 10;
+    private long[] recentDequeueTimesUs = new long[RECENT_TIMING_SAMPLES];
+    private int dequeueTimeIndex = 0;
+    private int totalSlowDequeues = 0;
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
     private Handler choreographerHandler;
@@ -156,11 +162,53 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private void logApiTiming(String apiCall, long durationUs) {
         String codecType = getCurrentCodecType();
+        
+        // Conservative optimization: Track recent dequeue performance for adaptive timeouts
+        if (apiCall.equals("dequeueOutputBuffer")) {
+            recentDequeueTimesUs[dequeueTimeIndex] = durationUs;
+            dequeueTimeIndex = (dequeueTimeIndex + 1) % RECENT_TIMING_SAMPLES;
+            
+            if (durationUs > 3000) {
+                totalSlowDequeues++;
+            }
+        }
+        
         if (durationUs > 3000) {  // Log as warning if >3ms
             android.util.Log.w("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
         } else {
             android.util.Log.i("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
         }
+    }
+
+    private int getAdaptiveTimeout() {
+        // Conservative optimization: Adaptive timeout based on recent performance
+        if (getCurrentCodecType().equals("AV1")) {
+            // Calculate average of recent dequeue times
+            long totalTime = 0;
+            int validSamples = 0;
+            for (long time : recentDequeueTimesUs) {
+                if (time > 0) {
+                    totalTime += time;
+                    validSamples++;
+                }
+            }
+            
+            if (validSamples > 0) {
+                long avgTime = totalTime / validSamples;
+                // If recent performance is good (avg < 2ms), use shorter timeout
+                // If recent performance is poor (avg > 5ms), use longer timeout
+                if (avgTime < 2000) {
+                    return 1500; // 1.5ms for good performance
+                } else if (avgTime > 5000) {
+                    return 5000; // 5ms for poor performance
+                } else {
+                    return 2000; // 2ms default for AV1
+                }
+            } else {
+                return 2000; // 2ms default for AV1
+            }
+        }
+        return 50000; // 50ms default for other codecs
     }
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
@@ -734,6 +782,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.videoFormat = format;
         this.refreshRate = redrawRate;
 
+        // Conservative optimization: Try to set performance mode for better decode performance
+        CpuOptimizer.setPerformanceMode();
+
         return initializeDecoder(false);
     }
 
@@ -1076,12 +1127,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         rendererThread = new Thread() {
             @Override
             public void run() {
+                // Conservative optimization: Set high thread priority and CPU affinity
+                CpuOptimizer.optimizeCurrentThread();
+                
                 BufferInfo info = new BufferInfo();
                 while (!stopping) {
                     try {
-                        // Try to output a frame
+                        // Try to output a frame with adaptive timeout optimization
                         dequeueOutputStart = System.nanoTime();
-                        int outIndex = videoDecoder.dequeueOutputBuffer(info, 50000);
+                        
+                        // Conservative optimization: Use adaptive timeout based on recent performance
+                        int timeout = getAdaptiveTimeout();
+                        int outIndex = videoDecoder.dequeueOutputBuffer(info, timeout);
+                        
                         dequeueOutputEnd = System.nanoTime();
                         logApiTiming("dequeueOutputBuffer", (dequeueOutputEnd - dequeueOutputStart) / 1000);
                         
@@ -1221,7 +1279,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // If we don't have an input buffer index yet, fetch one now
             while (nextInputBufferIndex < 0 && !stopping) {
                 dequeueInputStart = System.nanoTime();
-                nextInputBufferIndex = videoDecoder.dequeueInputBuffer(10000);
+                
+                // Conservative optimization: Use shorter timeout for AV1 input buffers
+                int inputTimeout = getCurrentCodecType().equals("AV1") ? 5000 : 10000; // 5ms for AV1, 10ms for others
+                nextInputBufferIndex = videoDecoder.dequeueInputBuffer(inputTimeout);
+                
                 dequeueInputEnd = System.nanoTime();
                 logApiTiming("dequeueInputBuffer", (dequeueInputEnd - dequeueInputStart) / 1000);
             }
