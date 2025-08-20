@@ -33,6 +33,13 @@ public class UiHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             GameManager gameManager = context.getSystemService(GameManager.class);
 
+            // Some Android-based platforms (including certain VR/Quest builds)
+            // may not expose a GameManager service; guard against null to avoid
+            // crashing during activity startup.
+            if (gameManager == null) {
+                return;
+            }
+
             if (streaming) {
                 gameManager.setGameState(new GameState(false, interruptible ? GameState.MODE_GAMEPLAY_INTERRUPTIBLE : GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
             }
