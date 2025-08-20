@@ -1421,7 +1421,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         lastFrameNumber = frameNumber;
 
-        // Flip stats windows roughly every second
+    // Flip stats windows roughly every second
         if (SystemClock.uptimeMillis() >= activeWindowVideoStats.measurementStartTimestamp + 1000) {
             if (prefs.enablePerfOverlay) {
                 VideoStats lastTwo = new VideoStats();
@@ -1451,6 +1451,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         (float)lastTwo.framesLost / lastTwo.totalFrames * 100)).append('\n');
                 sb.append(context.getString(R.string.perf_overlay_netlatency,
                         (int)(rttInfo >> 32), (int)rttInfo)).append('\n');
+                // Compute link speed from bytes received during the two-window interval
+                try {
+                    long bytes = lastTwo.totalBytesReceived;
+                    // Convert to megabits per second (Mb/s)
+                    double mbps = (bytes * 8.0) / 1000000.0;
+                    sb.append(context.getString(R.string.perf_overlay_linkspeed, String.format(java.util.Locale.US, "%.2f", mbps))).append('\n');
+                } catch (Exception e) {
+                    // Fail silently if any formatting error occurs
+                }
                 if (lastTwo.framesWithHostProcessingLatency > 0) {
                     sb.append(context.getString(R.string.perf_overlay_hostprocessinglatency,
                             (float)lastTwo.minHostProcessingLatency / 10,
@@ -1690,6 +1699,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         activeWindowVideoStats.totalFramesReceived++;
         activeWindowVideoStats.totalFrames++;
+
+    // Accumulate bytes received for throughput measurement
+    activeWindowVideoStats.totalBytesReceived += decodeUnitLength;
 
         if (!FRAME_RENDER_TIME_ONLY) {
             // Count time from first packet received to enqueue time as receive time
