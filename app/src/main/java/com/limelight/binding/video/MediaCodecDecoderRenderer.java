@@ -41,6 +41,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private static final boolean USE_FRAME_RENDER_TIME = false;
     private static final boolean FRAME_RENDER_TIME_ONLY = USE_FRAME_RENDER_TIME && false;
+    
+    // Performance optimization logging switch - disabled in production for best performance
+    private static final boolean ENABLE_PERFORMANCE_LOGGING = false;
 
     // Used on versions < 5.0
     private ByteBuffer[] legacyInputBuffers;
@@ -119,12 +122,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private LinkedBlockingQueue<Integer> outputBufferQueue = new LinkedBlockingQueue<>();
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
 
-    // Timing measurement variables
-    private long dequeueInputStart, dequeueInputEnd;
-    private long queueInputStart, queueInputEnd;
-    private long dequeueOutputStart, dequeueOutputEnd;
-    private long releaseOutputStart, releaseOutputEnd;
-
     // Conservative optimization: Performance monitoring for adaptive timeouts
     private static final int RECENT_TIMING_SAMPLES = 10;
     private long[] recentDequeueTimesUs = new long[RECENT_TIMING_SAMPLES];
@@ -161,9 +158,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void logApiTiming(String apiCall, long durationUs) {
-        String codecType = getCurrentCodecType();
-        
         // Conservative optimization: Track recent dequeue performance for adaptive timeouts
+        // This performance tracking is always enabled as it's needed for optimization
         if (apiCall.equals("dequeueOutputBuffer")) {
             recentDequeueTimesUs[dequeueTimeIndex] = durationUs;
             dequeueTimeIndex = (dequeueTimeIndex + 1) % RECENT_TIMING_SAMPLES;
@@ -173,10 +169,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
         
-        if (durationUs > 3000) {  // Log as warning if >3ms
-            android.util.Log.w("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
-        } else {
-            android.util.Log.i("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
+        // Only log to Android Log if performance logging is enabled
+        if (ENABLE_PERFORMANCE_LOGGING) {
+            String codecType = getCurrentCodecType();
+            
+            if (durationUs > 3000) {  // Log as warning if >3ms
+                android.util.Log.w("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
+            } else {
+                android.util.Log.i("MOONLIGHT_TIMING", "[" + codecType + "] API_TIMING: " + apiCall + " took " + durationUs + " μs");
+            }
         }
     }
 
@@ -1134,14 +1135,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 while (!stopping) {
                     try {
                         // Try to output a frame with adaptive timeout optimization
-                        dequeueOutputStart = System.nanoTime();
+                        long dequeueStart = System.nanoTime();
                         
                         // Conservative optimization: Use adaptive timeout based on recent performance
                         int timeout = getAdaptiveTimeout();
                         int outIndex = videoDecoder.dequeueOutputBuffer(info, timeout);
                         
-                        dequeueOutputEnd = System.nanoTime();
-                        logApiTiming("dequeueOutputBuffer", (dequeueOutputEnd - dequeueOutputStart) / 1000);
+                        long dequeueEnd = System.nanoTime();
+                        logApiTiming("dequeueOutputBuffer", (dequeueEnd - dequeueStart) / 1000);
                         
                         if (outIndex >= 0) {
                             long presentationTimeUs = info.presentationTimeUs;
@@ -1153,17 +1154,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
                                 // Get the last output buffer in the queue
                                 while (true) {
-                                    dequeueOutputStart = System.nanoTime();
+                                    long loopDequeueStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                                     outIndex = videoDecoder.dequeueOutputBuffer(info, 0);
-                                    dequeueOutputEnd = System.nanoTime();
-                                    logApiTiming("dequeueOutputBuffer", (dequeueOutputEnd - dequeueOutputStart) / 1000);
+                                    if (ENABLE_PERFORMANCE_LOGGING) {
+                                        long loopDequeueEnd = System.nanoTime();
+                                        logApiTiming("dequeueOutputBuffer", (loopDequeueEnd - loopDequeueStart) / 1000);
+                                    }
                                     
                                     if (outIndex < 0) break;
                                     
-                                    releaseOutputStart = System.nanoTime();
+                                    long loopReleaseStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                                     videoDecoder.releaseOutputBuffer(lastIndex, false);
-                                    releaseOutputEnd = System.nanoTime();
-                                    logApiTiming("releaseOutputBuffer(false)", (releaseOutputEnd - releaseOutputStart) / 1000);
+                                    if (ENABLE_PERFORMANCE_LOGGING) {
+                                        long loopReleaseEnd = System.nanoTime();
+                                        logApiTiming("releaseOutputBuffer(false)", (loopReleaseEnd - loopReleaseStart) / 1000);
+                                    }
 
                                     numFramesOut++;
 
@@ -1176,32 +1181,40 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                     // In max smoothness or cap FPS mode, we want to never drop frames
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                                         // Use a PTS that will cause this frame to never be dropped
-                                        releaseOutputStart = System.nanoTime();
+                                        long releaseStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                                         videoDecoder.releaseOutputBuffer(lastIndex, 0);
-                                        releaseOutputEnd = System.nanoTime();
-                                        logApiTiming("releaseOutputBuffer(0)", (releaseOutputEnd - releaseOutputStart) / 1000);
+                                        if (ENABLE_PERFORMANCE_LOGGING) {
+                                            long releaseEnd = System.nanoTime();
+                                            logApiTiming("releaseOutputBuffer(0)", (releaseEnd - releaseStart) / 1000);
+                                        }
                                     }
                                     else {
-                                        releaseOutputStart = System.nanoTime();
+                                        long releaseStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                                         videoDecoder.releaseOutputBuffer(lastIndex, true);
-                                        releaseOutputEnd = System.nanoTime();
-                                        logApiTiming("releaseOutputBuffer(true)", (releaseOutputEnd - releaseOutputStart) / 1000);
+                                        if (ENABLE_PERFORMANCE_LOGGING) {
+                                            long releaseEnd = System.nanoTime();
+                                            logApiTiming("releaseOutputBuffer(true)", (releaseEnd - releaseStart) / 1000);
+                                        }
                                     }
                                 }
                                 else {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                                         // Use a PTS that will cause this frame to be dropped if another comes in within
                                         // the same V-sync period
-                                        releaseOutputStart = System.nanoTime();
-                                        videoDecoder.releaseOutputBuffer(lastIndex, System.nanoTime());
-                                        releaseOutputEnd = System.nanoTime();
-                                        logApiTiming("releaseOutputBuffer(nanoTime)", (releaseOutputEnd - releaseOutputStart) / 1000);
+                                        long releaseStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
+                                        long currentTime = System.nanoTime();
+                                        videoDecoder.releaseOutputBuffer(lastIndex, currentTime);
+                                        if (ENABLE_PERFORMANCE_LOGGING) {
+                                            logApiTiming("releaseOutputBuffer(nanoTime)", (currentTime - releaseStart) / 1000);
+                                        }
                                     }
                                     else {
-                                        releaseOutputStart = System.nanoTime();
+                                        long releaseStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                                         videoDecoder.releaseOutputBuffer(lastIndex, true);
-                                        releaseOutputEnd = System.nanoTime();
-                                        logApiTiming("releaseOutputBuffer(true)", (releaseOutputEnd - releaseOutputStart) / 1000);
+                                        if (ENABLE_PERFORMANCE_LOGGING) {
+                                            long releaseEnd = System.nanoTime();
+                                            logApiTiming("releaseOutputBuffer(true)", (releaseEnd - releaseStart) / 1000);
+                                        }
                                     }
                                 }
 
@@ -1278,14 +1291,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         try {
             // If we don't have an input buffer index yet, fetch one now
             while (nextInputBufferIndex < 0 && !stopping) {
-                dequeueInputStart = System.nanoTime();
+                long dequeueStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
                 
                 // Conservative optimization: Use shorter timeout for AV1 input buffers
                 int inputTimeout = getCurrentCodecType().equals("AV1") ? 5000 : 10000; // 5ms for AV1, 10ms for others
                 nextInputBufferIndex = videoDecoder.dequeueInputBuffer(inputTimeout);
                 
-                dequeueInputEnd = System.nanoTime();
-                logApiTiming("dequeueInputBuffer", (dequeueInputEnd - dequeueInputStart) / 1000);
+                if (ENABLE_PERFORMANCE_LOGGING) {
+                    long dequeueEnd = System.nanoTime();
+                    logApiTiming("dequeueInputBuffer", (dequeueEnd - dequeueStart) / 1000);
+                }
             }
 
             // Get the backing ByteBuffer for the input buffer index
@@ -1453,12 +1468,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         boolean codecRecovered;
 
         try {
-            queueInputStart = System.nanoTime();
+            long queueStart = ENABLE_PERFORMANCE_LOGGING ? System.nanoTime() : 0;
             videoDecoder.queueInputBuffer(nextInputBufferIndex,
                     0, nextInputBuffer.position(),
                     timestampUs, codecFlags);
-            queueInputEnd = System.nanoTime();
-            logApiTiming("queueInputBuffer", (queueInputEnd - queueInputStart) / 1000);
+            if (ENABLE_PERFORMANCE_LOGGING) {
+                long queueEnd = System.nanoTime();
+                logApiTiming("queueInputBuffer", (queueEnd - queueStart) / 1000);
+            }
 
             // We need a new buffer now
             nextInputBufferIndex = -1;
